@@ -1,5 +1,6 @@
 local d = require("blink-cmp-dat-word.done")
 local dattree = require("blink-cmp-dat-word.dat")
+local query = require("blink-cmp-dat-word.query")
 local t = require("t")
 local eq = t.eq
 
@@ -25,32 +26,43 @@ local function tree(count)
   return dat
 end
 
+---Call {fn} with {...} and a callback, and wait for that callback.
+---@return any ... The callback's arguments
+local function await(fn, ...)
+  local done, result = d.new(), nil
+  local args = vim.F.pack_len(...)
+  args[args.n + 1] = function(...)
+    result = vim.F.pack_len(...)
+    done:done()
+  end
+  fn(unpack(args, 1, args.n + 1))
+  done:wait(5000)
+  assert(result, "timed out")
+  return unpack(result, 1, result.n)
+end
+
 ---@param dat datword.Dat
 ---@param path string
 ---@return string|nil err
 local function save(dat, path)
-  local done, result = d.new(), nil
-  dat:save(path, function(err)
-    result = { err = err }
-    done:done()
-  end)
-  done:wait(5000)
-  assert(result, "save timed out")
-  return result.err
+  return await(dat.save, dat, path)
 end
 
 ---@param path string
 ---@return string|nil err
 ---@return boolean|nil ok
 local function load(path)
-  local done, result = d.new(), nil
-  dattree.new():load_datafile(path, function(err, ok)
-    result = { err = err, ok = ok }
-    done:done()
-  end)
-  done:wait(5000)
-  assert(result, "load_datafile timed out")
-  return result.err, result.ok
+  local dat = dattree.new()
+  return await(dat.load_datafile, dat, path)
+end
+
+---@param path string
+---@return string
+local function read(path)
+  local fd = assert(vim.uv.fs_open(path, "r", 384))
+  local data = assert(vim.uv.fs_read(fd, assert(vim.uv.fs_fstat(fd)).size, 0))
+  assert(vim.uv.fs_close(fd))
+  return data
 end
 
 ---@param path string
@@ -62,20 +74,24 @@ local function truncate(path, size)
 end
 
 describe("data file", function()
+  -- Each test's own dir, and the cache path in it, removed after the test
+  local dir, path
+  before_each(function()
+    dir = vim.fn.tempname()
+    path = vim.fs.joinpath(dir, "cache.dat")
+  end)
+  after_each(function()
+    vim.fn.delete(dir, "rf")
+  end)
+
   it("rejects a cache file cut short", function()
-    local path = os.tmpname()
     eq(nil, save(tree(2000), path))
     truncate(path, math.floor(vim.uv.fs_stat(path).size / 2))
 
-    local err, ok = load(path)
-    eq(nil, err)
-    eq(false, ok)
-
-    vim.uv.fs_unlink(path)
+    eq({ nil, false }, { load(path) })
   end)
 
   it("build replaces a cut cache with a whole one", function()
-    local dir = vim.fn.tempname()
     vim.fn.mkdir(dir, "p")
     local words = {}
     for i = 1, 2000 do
@@ -83,17 +99,9 @@ describe("data file", function()
     end
     local list = vim.fs.joinpath(dir, "words.txt")
     vim.fn.writefile(words, list)
-
     local build = function(force)
-      local done, result = d.new(), nil
       local dat = dattree.new({ data_file_dir = dir })
-      dat:build(list, force, function(err)
-        result = { err = err }
-        done:done()
-      end)
-      done:wait(5000)
-      assert(result, "build timed out")
-      eq(nil, result.err)
+      eq(nil, await(dat.build, dat, list, force))
       return dat
     end
 
@@ -108,44 +116,38 @@ describe("data file", function()
     for _, w in ipairs(words) do
       eq(true, dat:contains(w), w)
     end
+    eq({ "ba", "baa", "bab" }, query.query(dat, "ba", 3, false))
     eq({ nil, true }, { load(cache[1]) })
-
-    vim.fn.delete(dir, "rf")
   end)
 
   it("save keeps the old file whole until the new one replaces it", function()
-    local dir = vim.fn.tempname()
-    local path = vim.fs.joinpath(dir, "cache.dat")
     eq(nil, save(tree(1000), path))
-    local old = vim.uv.fs_stat(path).size
+    local old = read(path)
 
-    -- What the path holds at every turn of the loop while a bigger tree,
-    -- written in several chunks, is saved over it
-    local sizes = {}
-    local check = assert(vim.uv.new_check())
-    check:start(function()
-      local stat = vim.uv.fs_stat(path)
-      sizes[stat and stat.size or -1] = true
-    end)
-    local err = save(tree(30000), path)
-    check:stop()
-    check:close()
+    -- What the path holds at each write of the new file
+    local held = {}
+    local fs_write = vim.uv.fs_write
+    vim.uv.fs_write = function(...)
+      held[#held + 1] = read(path) == old
+      return fs_write(...)
+    end
+    local ok, err = pcall(save, tree(30000), path)
+    vim.uv.fs_write = fs_write
 
-    eq(nil, err)
-    local new = vim.uv.fs_stat(path).size
-    assert(new > 64 * 1024, "the new tree fits in one chunk")
-    sizes[old], sizes[new] = nil, nil
-    eq({}, sizes)
+    eq({ true, nil }, { ok, err })
+    assert(#held > 0, "the save wrote nothing")
+    eq(
+      {},
+      vim.tbl_filter(function(whole)
+        return not whole
+      end, held)
+    )
     eq({ nil, true }, { load(path) })
     eq({ "cache.dat" }, vim.fn.readdir(dir))
-
-    vim.fn.delete(dir, "rf")
   end)
 
   it("save leaves nothing beside the cache at any turn of the loop", function()
     -- So an nvim that exits while a save is pending leaves nothing behind
-    local dir = vim.fn.tempname()
-    local path = vim.fs.joinpath(dir, "cache.dat")
     vim.fn.mkdir(dir, "p")
     local seen = {}
     local check = assert(vim.uv.new_check())
@@ -162,13 +164,9 @@ describe("data file", function()
     eq(nil, err)
     seen["cache.dat"] = nil
     eq({}, seen)
-
-    vim.fn.delete(dir, "rf")
   end)
 
   it("save goes on when another process makes the dir first", function()
-    local dir = vim.fn.tempname()
-    local path = vim.fs.joinpath(dir, "cache.dat")
     -- The other process makes it between save's check and its own mkdir
     local fs_stat = vim.uv.fs_stat
     vim.uv.fs_stat = function(p, ...)
@@ -183,19 +181,15 @@ describe("data file", function()
 
     eq({ true, nil }, { ok, err })
     eq({ nil, true }, { load(path) })
-
-    vim.fn.delete(dir, "rf")
   end)
 
   it("saves racing on one path each finish whole", function()
-    local dir = vim.fn.tempname()
-    local path = vim.fs.joinpath(dir, "cache.dat")
     local sizes = {}
     for _, count in ipairs({ 1000, 30000 }) do
-      local probe = vim.fs.joinpath(dir, count .. ".dat")
-      eq(nil, save(tree(count), probe))
-      sizes[vim.uv.fs_stat(probe).size] = true
-      vim.uv.fs_unlink(probe)
+      local other = vim.fs.joinpath(dir, count .. ".dat")
+      eq(nil, save(tree(count), other))
+      sizes[vim.uv.fs_stat(other).size] = true
+      vim.uv.fs_unlink(other)
     end
 
     local done, errs = d.new(), {}
@@ -213,7 +207,5 @@ describe("data file", function()
     eq(true, sizes[vim.uv.fs_stat(path).size])
     eq({ nil, true }, { load(path) })
     eq({ "cache.dat" }, vim.fn.readdir(dir))
-
-    vim.fn.delete(dir, "rf")
   end)
 end)

@@ -1,7 +1,5 @@
----The DAT cache file's integrity, kept apart from dat.lua so the patch there
----stays a few hook lines.
-
-local ffi = require("ffi")
+---Writing the DAT cache file, kept apart from dat.lua so the patch there stays
+---a hook line.
 
 ---@class datword.datafile
 local M = {}
@@ -29,7 +27,9 @@ function M.write_atomic(filepath, data)
     written = written + (n or 0)
   end
   local closed, close_err = vim.uv.fs_close(fd)
-  err = err or (not closed and close_err) or nil
+  if not closed then
+    err = err or close_err
+  end
 
   if not err then
     local _, rename_err = vim.uv.fs_rename(tmp, filepath)
@@ -39,18 +39,6 @@ function M.write_atomic(filepath, data)
     vim.uv.fs_unlink(tmp)
   end
   return err
-end
-
----Whether a cache file of {length} bytes holds the whole tree its header
----announces: the header, then {size} base and {size} check entries. A shorter
----file would make the load copy past the end of the data it read.
----
----@param length integer
----@param header_size integer
----@param size integer
----@return boolean
-function M.complete(length, header_size, size)
-  return length == header_size + 2 * ffi.sizeof("int32_t") * size
 end
 
 return M

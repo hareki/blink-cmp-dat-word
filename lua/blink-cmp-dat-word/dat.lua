@@ -17,7 +17,6 @@ local SEARCH_LIMIT = 5
 local MAGIC = "DAT1.0.0"
 local FILE_HEADER =
   string.format("struct { char magic[%s]; uint32_t size; }", #MAGIC)
-local FILE_MODE = 384
 local DATA_FILE_DIR = vim.fn.stdpath("data")
 
 ---@class datword.Dat
@@ -247,7 +246,8 @@ function DAT:load_datafile(filepath, callback)
       return false
     end
 
-    if not datafile.complete(#data, header_size, header.size) then
+    --cut short: the copies below would read past the end of data
+    if #data ~= header_size + 2 * ffi.sizeof("int32_t") * header.size then
       return false
     end
 
