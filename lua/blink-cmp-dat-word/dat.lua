@@ -1,6 +1,7 @@
 ---DAT Double Array Trie Tree.
 
 local async = require("blink-cmp-dat-word.async")
+local datafile = require("blink-cmp-dat-word.datafile")
 local fs = require("blink-cmp-dat-word.fs")
 
 local ffi = require("ffi")
@@ -243,6 +244,10 @@ function DAT:load_datafile(filepath, callback)
     local header = ffi.cast(string.format("%s*", FILE_HEADER), header_buf)
     if ffi.string(header.magic, #MAGIC) ~= MAGIC then
       --version not match
+      return false
+    end
+
+    if not datafile.complete(#data, header_size, header.size) then
       return false
     end
 
@@ -573,13 +578,6 @@ function DAT:save(filepath, callback)
 
   fs.mkdir(filepath, tonumber("755", 8))
   async.schedule(function()
-    local err, fd = async.await(vim.uv.fs_open, filepath, "w", FILE_MODE)
-    if err or not fd then
-      error(
-        string.format("[DatWord] Open file %s fail, err: %s", filepath, err)
-      )
-    end
-
     local data = ""
     local header = ffi.new(FILE_HEADER, { magic = MAGIC, size = self.size })
 
@@ -587,17 +585,10 @@ function DAT:save(filepath, callback)
     data = data .. ffi.string(self.base, ffi.sizeof("int32_t") * self.size)
     data = data .. ffi.string(self.check, ffi.sizeof("int32_t") * self.size)
 
-    err = async.await(fs.write_bigfile, filepath, data, nil)
+    local err = async.await(datafile.write_atomic, filepath, data)
     if err then
       error(
         string.format("[DatWord] Write file %s fail, err: %s", filepath, err)
-      )
-    end
-
-    err = async.await(vim.uv.fs_close, fd)
-    if err then
-      error(
-        string.format("[DatWord] Close file %s fail, err: %s", filepath, err)
       )
     end
   end, callback)
