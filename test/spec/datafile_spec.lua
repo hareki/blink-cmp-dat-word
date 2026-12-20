@@ -142,6 +142,27 @@ describe("data file", function()
     vim.fn.delete(dir, "rf")
   end)
 
+  it("save goes on when another process makes the dir first", function()
+    local dir = vim.fn.tempname()
+    local path = vim.fs.joinpath(dir, "cache.dat")
+    -- The other process makes it between save's check and its own mkdir
+    local fs_stat = vim.uv.fs_stat
+    vim.uv.fs_stat = function(p, ...)
+      if p == dir then
+        vim.fn.mkdir(dir, "p")
+        return nil
+      end
+      return fs_stat(p, ...)
+    end
+    local ok, err = pcall(save, tree(10), path)
+    vim.uv.fs_stat = fs_stat
+
+    eq({ true, nil }, { ok, err })
+    eq({ nil, true }, { load(path) })
+
+    vim.fn.delete(dir, "rf")
+  end)
+
   it("saves racing on one path each finish whole", function()
     local dir = vim.fn.tempname()
     local path = vim.fs.joinpath(dir, "cache.dat")

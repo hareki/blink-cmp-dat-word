@@ -189,11 +189,10 @@ function M.mkdir(filepath, mode)
 
     do_mkdir(dirname)
 
-    local ok = vim.uv.fs_mkdir(dirname, mode)
-    if ok ~= true and ok:match("File exists") then
-      return true
-    elseif ok == false then
-      error(string.format("mkdir %s failed: %s", dirname, tostring(ok)))
+    -- luv fails with nil, err, name; EEXIST is another process making it first
+    local ok, err, name = vim.uv.fs_mkdir(dirname, mode)
+    if not ok and name ~= "EEXIST" then
+      error(string.format("mkdir %s failed: %s", dirname, tostring(err)))
     end
   end
 
