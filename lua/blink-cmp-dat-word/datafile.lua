@@ -1,9 +1,6 @@
 ---The DAT cache file's integrity, kept apart from dat.lua so the patch there
 ---stays a few hook lines.
 
-local async = require("blink-cmp-dat-word.async")
-local fs = require("blink-cmp-dat-word.fs")
-
 local ffi = require("ffi")
 
 ---@class datword.datafile
@@ -11,34 +8,37 @@ local M = {}
 
 ---Write {data} to {filepath} through a file of its own beside it, then rename
 ---that over {filepath}, so the path only ever holds a whole file: a reader
----never sees a partial one, and a writer that dies mid-write leaves the old
----file in place. Writers racing on one path each finish whole; the last
----rename wins.
----
----@async
+---never sees a partial one, and writers racing on one path each finish whole
+---(the last rename wins). It runs in one go, never yielding to the event loop,
+---so an nvim that exits meanwhile (os.exit, :qa) leaves no file behind either;
+---only a killed one can leave its own file, which nothing reads.
 ---
 ---@param filepath string
 ---@param data string
----@param callback fun(err: nil|string)
-function M.write_atomic(filepath, data, callback)
-  async.schedule(function()
-    local err, fd, tmp = async.await(vim.uv.fs_mkstemp, filepath .. ".XXXXXX")
-    if err then
-      error(err)
-    end
-    err = async.await(vim.uv.fs_close, fd)
+---@return string|nil err
+function M.write_atomic(filepath, data)
+  local fd, tmp = vim.uv.fs_mkstemp(filepath .. ".XXXXXX")
+  if not fd then
+    return tmp
+  end
 
-    if not err then
-      err = async.await(fs.write_bigfile, tmp, data, nil)
-    end
-    if not err then
-      err = async.await(vim.uv.fs_rename, tmp, filepath)
-    end
-    if err then
-      vim.uv.fs_unlink(tmp)
-      error(err)
-    end
-  end, callback)
+  local written, err = 0, nil
+  while not err and written < #data do
+    local n
+    n, err = vim.uv.fs_write(fd, data:sub(written + 1), written)
+    written = written + (n or 0)
+  end
+  local closed, close_err = vim.uv.fs_close(fd)
+  err = err or (not closed and close_err) or nil
+
+  if not err then
+    local _, rename_err = vim.uv.fs_rename(tmp, filepath)
+    err = rename_err
+  end
+  if err then
+    vim.uv.fs_unlink(tmp)
+  end
+  return err
 end
 
 ---Whether a cache file of {length} bytes holds the whole tree its header

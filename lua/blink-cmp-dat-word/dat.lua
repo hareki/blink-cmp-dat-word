@@ -585,7 +585,7 @@ function DAT:save(filepath, callback)
     data = data .. ffi.string(self.base, ffi.sizeof("int32_t") * self.size)
     data = data .. ffi.string(self.check, ffi.sizeof("int32_t") * self.size)
 
-    local err = async.await(datafile.write_atomic, filepath, data)
+    local err = datafile.write_atomic(filepath, data)
     if err then
       error(
         string.format("[DatWord] Write file %s fail, err: %s", filepath, err)

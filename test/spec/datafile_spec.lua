@@ -142,6 +142,30 @@ describe("data file", function()
     vim.fn.delete(dir, "rf")
   end)
 
+  it("save leaves nothing beside the cache at any turn of the loop", function()
+    -- So an nvim that exits while a save is pending leaves nothing behind
+    local dir = vim.fn.tempname()
+    local path = vim.fs.joinpath(dir, "cache.dat")
+    vim.fn.mkdir(dir, "p")
+    local seen = {}
+    local check = assert(vim.uv.new_check())
+    check:start(function()
+      local handle = assert(vim.uv.fs_scandir(dir))
+      for name in vim.uv.fs_scandir_next, handle do
+        seen[name] = true
+      end
+    end)
+    local err = save(tree(30000), path)
+    check:stop()
+    check:close()
+
+    eq(nil, err)
+    seen["cache.dat"] = nil
+    eq({}, seen)
+
+    vim.fn.delete(dir, "rf")
+  end)
+
   it("save goes on when another process makes the dir first", function()
     local dir = vim.fn.tempname()
     local path = vim.fs.joinpath(dir, "cache.dat")
